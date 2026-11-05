@@ -1,81 +1,75 @@
 # MemorabiliaRAG
 
-A Retrieval-Augmented Generation (RAG) application built over a real personal collection — 524 autographed items (CDs, photos, memorabilia) — exposing both a console interface and a web API.
+Ask questions about a personal autograph collection in plain English and get answers based on the actual items. It is built over a real collection of 524 signed items (CDs, photos, memorabilia) and comes with a console app and a web API.
 
-Built as a self-directed learning project to gain hands-on experience with embeddings, semantic/hybrid search, and LLM-based generation, after identifying a gap between AI-engineering interest and hands-on AI/LLM experience during a job search.
+Example: asking "What items do I have signed by Metallica?" returns only items found in the collection, plus the sources the answer relied on.
 
-## What it does
+The project is a hands-on exercise in embeddings, hybrid search, reranking and LLM-based answers (the pattern known as Retrieval-Augmented Generation, or RAG).
 
-Ask a natural-language question about the collection (e.g. *"What items do I have signed by Metallica?"*) and get a grounded, accurate answer — generated only from items actually retrieved from the collection, with explicit source citation, rather than from the model's general knowledge.
+## How it works
 
-## Architecture
+Question → find candidates → rerank → answer
 
-```
-MemorabiliaRAG.Core/       Business logic — embeddings, retrieval, generation, data loading
-MemorabiliaRAG.Console/    Console interface — interactive Q&A loop
-MemorabiliaRAG.Api/        ASP.NET minimal API — /health, /items, /items/{id}, /ask
-```
+1. **Load.** The spreadsheet is read directly, with no export step.
+2. **Embed.** Each item's text is turned into a vector (a list of numbers that captures its meaning) using OpenAI's text-embedding-3-small. Items are sent in batches and the results are cached in `embeddings_cache.json`, so this happens once.
+3. **Find candidates.** Hybrid search combines similarity of meaning (70%) with exact keyword matching (30%) and returns up to 20 candidates. A minimum score filters out unrelated questions. Compound questions such as "Accept or UDO" are split and searched separately.
+4. **Rerank.** An LLM (gpt-4o-mini) reviews all candidates in a single call and drops the ones that only look similar, such as a magazine called "Metal Hammer" turning up for a Metallica question. Up to 10 are kept.
+5. **Answer.** gpt-4o-mini writes the answer from those items only. It is told to say it does not know when the collection does not cover the question, and to list the sources it used.
 
-`Core` has no knowledge of how it's being consumed — both the console app and the API are thin wrappers around the same pipeline, registered via dependency injection in the API and instantiated directly in the console app.
+A question takes about 2.6 seconds, of which about 0.8 seconds is reranking (one measurement, not a benchmark).
 
-### Pipeline
-
-1. **Load** — `ExcelItemLoader` (ClosedXML) reads the source `.xlsx` directly, no export step needed. Handles mixed date formats (full dates vs. bare years) present in the real data.
-2. **Embed** — `EmbeddingService` generates vectors via OpenAI's `text-embedding-3-small`, batched (100 items per API call) rather than one call per item. Embeddings are cached locally (`embeddings_cache.json`) so they're generated once, not on every run.
-3. **Retrieve** — `HybridSearch` combines:
-   - **Semantic similarity** (cosine similarity over embeddings), weighted 0.7
-   - **Keyword overlap** (word-boundary matching + phrase-match bonus), weighted 0.3
-   - A combined-score threshold (empirically calibrated to 0.4) filters out irrelevant questions entirely, rather than always returning a top-5 regardless of relevance.
-   - **Query decomposition**: compound questions ("Items by Accept or UDO") are split into independent sub-queries before embedding, then results are merged — a single embedded vector for a multi-entity question dilutes toward neither entity individually.
-4. **Generate** — `AnswerGenerator` (OpenAI `gpt-4o-mini`, temperature 0.1) answers using only the retrieved items as context. The system prompt explicitly instructs the model to say it doesn't know rather than guess, to ignore irrelevant items even if retrieved, and to cite which specific sources it actually used ("Sources used: [1], [3]") — making generation's filtering behavior visible and checkable rather than a black box.
+The solution has three projects: a core project with all the logic, a console app, and a web API (/health, /items, /items/{id}, /ask). The console app and the API are thin wrappers around the core.
 
 ## Setup
 
-1. Add `appsettings.json` (Console and Api project roots, not committed):
-   ```json
-   { "OpenAI": { "ApiKey": "your-key-here" } }
-   ```
-2. Run the console app first to generate `embeddings_cache.json` (first run only — subsequent runs load from cache).
-3. Run the API project; it requires an existing cache file and will not generate one itself (a design choice — see below).
+1. Create `appsettings.json` in the Console and Api project folders with your OpenAI API key under an OpenAI section. Keep it out of version control.
+2. Run the console app once to build `embeddings_cache.json`.
+3. Run the API. It needs the cache file and does not build one itself.
+4. After changing the item model or the spreadsheet, delete the cache file and rebuild it. Nothing detects stale data automatically.
 
-## Key design decisions
+## Key decisions
 
-- **Core/Console/Api split**: business logic is UI-agnostic from the start, so the same pipeline serves a console loop and an HTTP API without duplication.
-- **Batched embedding generation**: 524 items embedded in 6 API calls instead of 524, reducing latency and avoiding rate-limit pressure.
-- **Local embedding cache**: avoids re-embedding (and re-paying for) unchanged data on every run. No cache invalidation yet — a known limitation (see below).
-- **API doesn't self-generate its cache**: a web server silently making slow, costly, external-API-dependent calls as a side effect of starting up is fragile. The API is a pure consumer of a cache built by the console app.
-- **All pipeline services registered as singletons** in the API: none of `EmbeddingService`, `HybridSearch`, or `AnswerGenerator` hold mutable per-request state — they take inputs, return outputs, and share only read-only data (`embeddedItems`), so one shared instance per service is safe across concurrent requests.
-- **Low temperature (0.1)** for generation: this is a grounded, fact-reporting tool, not a creative one — low temperature favors consistent, literal answers over varied phrasing.
-- **`gpt-4o-mini` over `gpt-4o`**: the task (context-following, not complex reasoning) doesn't need a larger model; a deliberate cost/performance choice.
-- **Regex-based query decomposition over LLM-based**: minimizes latency, cost, and dependency on an external call for a well-defined, common pattern (explicit "or"/"and"). The LLM is reserved for the step that actually requires judgment — generation — not used as a default tool for everything.
+- **Batching.** 524 items are embedded in 6 calls instead of 524, and all candidates are reranked in one call instead of 20.
+- **One shared cache, built by the console app.** A web server should not make slow, paid API calls as a side effect of starting up.
+- **A threshold based on data, not guesswork.** Unrelated text scored about 0.2 to 0.3 and relevant text started around 0.41, so the cutoff is 0.4. That calibration used similarity alone. The 70/30 weighting and the combined cutoff were carried over and have not been tuned separately.
+- **Rules where they are enough, LLM where judgment is needed.** Splitting compound questions is rule-based. Reranking and answering use the LLM.
+- **Swappable reranker.** It sits behind an interface, so a faster local model could replace the LLM. If the model returns malformed output, the pipeline falls back to the unreranked order and shows a warning. Network and authentication errors are not hidden.
+- **Low temperature** (0.1 for answers, 0 for reranking), because this tool reports facts and is not meant to be creative.
 
-## Known limitations (found through testing, not theoretical)
+## Known limitations
 
-- **Missing information isn't retrievable.** *(e.g. "Which items were signed by Burton C. Bell?")* Embeddings only capture what's actually written in the source data. If a fact (like a band member's identity) was never recorded in the item's text, no amount of retrieval sophistication can surface it. Fix would require enriching the source data or adding an external lookup — not a retrieval-tuning problem.
-- **Fixed, minimal stopword list.** Deliberately kept small — aggressive filtering (e.g. excluding "band," "group") would improve ranking precision on this dataset but risks false negatives on edge cases (a band literally named "Band" or "Group"). A static list also can't distinguish meaningful nouns from generic verbs (e.g. "get," "greets" can slip through) without true NLP (part-of-speech tagging).
-- **Structured / aggregate queries are unsupported by design.** *(e.g. "What's the oldest item I have?", "What did I get most recently?", "How many items were signed in 2015?")* Embedding search answers "which items resemble this text?", not "sort / filter / count over fields." Such questions return no results because nothing in an item's text expresses ordering or date arithmetic. Not fixable by tuning thresholds or weights; it needs a separate structured-query path (see roadmap). Related data caveats: signing dates have mixed precision (full dates vs. bare years), and the dataset records signing date, not acquisition date, so "oldest" would really mean "earliest signed."
-- **No cache invalidation.** Editing the source spreadsheet doesn't invalidate `embeddings_cache.json` — stale embeddings would silently persist until the cache file is manually deleted. Acceptable for a single-user learning project; a real system would hash the source file or item text to detect changes.
-- **No true ranked confidence beyond the threshold.** Relevance is currently binary in effect (above 0.4 combined score = considered; below = excluded) rather than surfaced to the end user as a graded confidence level.
+- **Facts that are not in the data cannot be found.** "Which items were signed by Burton C. Bell?" fails because no item records that. Fixing it needs richer data or an outside lookup.
+- **Counting, sorting and date questions are not supported.** "What is my oldest item?" or "How many items did I obtain in 2022?" cannot work this way. The spreadsheet has 188 rows dated 2022, but the pipeline returns at most 10, so an answer would sound confident and be wrong.
+- **No separate fields for band, tour or signature condition.** They live in free text, and condition is rarely recorded (a smudged signature is noted for 1 of 51 Drowning Pool items). A missing note does not mean the problem is absent.
+- **Signing dates are not stored.** The spreadsheet's date column holds true signing dates only for meet-and-greet items. For purchases it holds the year the item was acquired, so the model stores it as the date obtained.
+- **Cited sources are self-reported.** The model lists the sources it says it used, and that list is not independently checked.
+- **The reranker can only remove candidates,** never add ones that retrieval missed.
 
-## Bugs found and fixed during development
+## Problems found and fixed
 
-- **Substring false-positives in keyword matching.** Original `Contains`-based keyword scoring matched substrings, not whole words — e.g. searching "Fear Factory" incorrectly scored "U.D.O **Steel**factory" as a partial match, since "factory" is a literal substring of "Steelfactory." Fixed with word-boundary regex matching (`\b[\w']+\b`) to extract actual whole words before comparison.
-- **Keyword-order/co-occurrence blindness.** Multi-word queries scored keywords independently, so an item containing only one of several query terms (e.g. "Fear" from "Primal Fear," not "Factory") could score misleadingly high. Fixed by adding a phrase-match bonus: items containing the full adjacent phrase score higher than items with scattered, unrelated keyword hits.
-- **Compound/disjunctive questions returning nothing.** *(e.g. "Items by Accept or UDO")* A single embedding vector for a multi-entity question sits semantically "between" both entities and close to neither — diluting both semantic and keyword scores below threshold even when correct answers exist for each entity individually. Fixed with regex-based query decomposition: explicit "or"/"and" split the question into independent sub-queries, each embedded and searched separately, then merged.
-- **Input trimming.** `Console.ReadLine()` only reads to the first newline, silently dropping the rest of a pasted multi-line question or returning empty input. Fixed with trim + re-prompt loop.
-- **High-frequency term dilution in embeddings.** Query terms present in nearly every item (e.g. "signed," in ~all 524 items) were filtered out of keyword scoring by the stopword list but still embedded as part of the raw query text, uniformly inflating semantic scores across unrelated items (e.g. "Items signed by Metallica?" surfacing items just for containing "signed"). Fixed by applying the same keyword extraction/stopword filtering before generating the query embedding, with a fallback to the raw text if filtering removes every word. Verified against the original failing query.
-- **Irrelevant questions returning results regardless of actual relevance.** Cosine similarity always returns *some* score, even for genuinely unrelated text — raw top-K retrieval with no threshold returned "best available" matches even for nonsense queries. Fixed by adding an empirically-calibrated minimum similarity threshold (~0.4, determined by testing known-relevant vs. known-irrelevant questions and finding the score gap between them) rather than assuming a theoretical cutoff.
+- Keyword matching treated "Steelfactory" as a match for "factory". It now matches whole words.
+- One matching word gave a high score ("Primal Fear" for "Fear Factory"). A bonus for matching the full phrase fixed it.
+- Lookalike names flooded the results ("Metal Hammer" for Metallica). Source citation, keyword scoring and reranking address it in layers.
+- "Accept or UDO" returned nothing, because one vector for two bands sits close to neither. The question is now split into sub-queries.
+- Words found in nearly every item (such as "signed") diluted the similarity search. They are removed before embedding.
+- Unrelated questions still returned results. A minimum score now filters them out.
+- The date column was mislabelled, so the system claimed items were "signed in 2024" when they were only obtained then. The fields were renamed and the cache rebuilt. Lesson: check what a data column really means before building on its name.
+- Renaming a cached field silently emptied it, because old cache files no longer matched. Rebuild the cache after model changes.
+- The console app dropped multi-line input. It now trims input and asks again.
 
-## What this isn't
+## What this is not
 
-- **Not an AI agent.** This is a fixed, linear pipeline (embed → retrieve → generate) — the model never decides what to do next or calls tools dynamically. A genuinely agentic version would let the model decide things like "these results are thin, let me search again" on its own.
-- **Not necessarily justified by scale alone.** At 524 short items, the entire dataset would plausibly fit inside a single LLM's context window — meaning RAG isn't *strictly* necessary at this scale. Its real value here is architectural: constant cost/latency regardless of corpus size, reusable indexed data instead of re-pasting a dataset into every conversation, and a foundation that scales to far larger or multi-source data than a single prompt ever could.
+- **Not an AI agent.** The steps are fixed in code, and the model never chooses what to do next.
+- **RAG is not strictly required at this size.** The whole dataset could fit in a single prompt. The benefits here are a constant cost per question, a reusable index, and room to grow.
 
-## Roadmap / not yet built
+## Roadmap
 
-- Reranking — a second retrieval pass re-scoring top candidates for relevance before final selection
-- A real vector store (in-memory list only scales down, not up)
-- External enrichment — looking up facts not present in the source data (e.g. band lineup history) via a real external API
-- LLM-as-judge evaluation — an automated check for whether generated answers are actually grounded in their cited sources
-- Conversation memory for follow-up questions
-- Structured-query routing — a deterministic (regex + LINQ) path for date, ordering, and count questions that bypasses embeddings, with the result optionally passed to generation for a natural-language answer. Needs a rule for comparing mixed-precision dates; scoping pending.
+1. **Counting, date and ordering questions.** A route that filters over structured fields instead of using embeddings, either rule-based or planned by an LLM. It likely needs structured fields (band, item type, tour, condition) first.
+2. **A real vector store,** since the in-memory list does not scale.
+3. **Outside lookups** for facts missing from the data, such as band lineups via MusicBrainz.
+4. **An automated check** that answers are supported by the sources they cite.
+5. **Conversation memory,** so follow-ups like "how many of them..." work.
+
+Also considered: streaming answers, a local reranking model, automatic cache invalidation, and API hardening (retries, structured errors).
+
+Longer term, the idea is to generalize this to any kind of collectible, with flexible fields per collection type, lookup sources per category, and multiple users. That is a multi-month effort and has not been started.
