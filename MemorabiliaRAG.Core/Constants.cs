@@ -19,8 +19,6 @@ public static class Constants
     public const double SemanticWeight = 0.7;
     public const double KeywordWeight = 0.3;
 
-    public const string Model = "gpt-4o-mini";
-
     public const string PromptForAnswerGenerator = 
         "You are an assistant that answers questions about the user's personal autograph/memorabilia collection. " +
         "Only use the numbered items listed below as context. If the context doesn't contain enough information " +
@@ -45,7 +43,6 @@ public static class Constants
 
     public static readonly ChatCompletionOptions ChatOptions = new ChatCompletionOptions
     {
-        Temperature = 0.1f,       // how "creative"/random the output is
         MaxOutputTokenCount = 300 // caps response length
     };
 

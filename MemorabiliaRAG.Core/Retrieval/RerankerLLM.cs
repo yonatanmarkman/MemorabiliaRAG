@@ -10,12 +10,11 @@ public class RerankerLLM : IReranker
     private readonly ChatCompletionOptions _options;
     private readonly Action<string>? _onFallback;
 
-    public RerankerLLM(string apiKey, string model = Constants.Model, Action<string>? onFallback = null)
+    public RerankerLLM(string apiKey, string model, Action<string>? onFallback = null)
     {
         _client = new ChatClient(model, apiKey);
         _options = new ChatCompletionOptions
         {
-            Temperature = 0f,
             ResponseFormat = ChatResponseFormat.CreateJsonObjectFormat()
         };
         _onFallback = onFallback;

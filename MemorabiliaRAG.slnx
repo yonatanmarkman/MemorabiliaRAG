@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="MemorabiliaRAG.Api/MemorabiliaRAG.Api.csproj" />
+  <Project Path="MemorabiliaRAG.Core.Tests/MemorabiliaRAG.Core.Tests.csproj" />
   <Project Path="MemorabiliaRAG.Core/MemorabiliaRAG.Core.csproj" />
   <Project Path="MemorabiliaRAG/MemorabiliaRAG.csproj" />
 </Solution>

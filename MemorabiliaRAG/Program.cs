@@ -21,6 +21,9 @@ public class Program
         string openAiKey = config["OpenAI:ApiKey"]
             ?? throw new InvalidOperationException("OpenAI API key not found in configuration.");
 
+        string modelName = config["Model:Name"]
+            ?? throw new InvalidOperationException("Model name not found in configuration.");
+
         // ---- Paths ----
         const string xlsxFilePath = @"..\DataSets\Yony_s_autograph_collection.xlsx";
         const string cacheFilePath = @"..\DataSets\embeddings_cache.json";
@@ -78,7 +81,7 @@ public class Program
         {
             if (!string.IsNullOrWhiteSpace(question))
             {
-                await AnswerGeneratorMethod(openAiKey, embeddingService, embeddedItems, search, question);
+                await AnswerGeneratorMethod(openAiKey, modelName, embeddingService, embeddedItems, search, question);
             }
 
             question = Console.ReadLine()!.Trim();
@@ -86,9 +89,9 @@ public class Program
 
     }
 
-    static async Task RerankerLlmMethod(string openAiKey, EmbeddingService embeddingService, List<EmbeddedItem> embeddedItems, HybridSearch hybridSearch, string question)
+    static async Task RerankerLlmMethod(string openAiKey, string modelName, EmbeddingService embeddingService, List<EmbeddedItem> embeddedItems, HybridSearch hybridSearch, string question)
     {
-        var reranker = new RerankerLLM(openAiKey, onFallback: msg => Console.WriteLine($"[warn] {msg}"));
+        var reranker = new RerankerLLM(openAiKey, modelName, onFallback: msg => Console.WriteLine($"[warn] {msg}"));
 
         List<EmbeddedItem> candidates = 
             await hybridSearch.FindTopMatchesAsync(question, embeddedItems, embeddingService, topK: Constants.CandidatePoolSize);
@@ -105,12 +108,12 @@ public class Program
             Console.WriteLine($"  - dropped: {d.Item.ItemDescription}");
     }
 
-    static async Task AnswerGeneratorMethod(string openAiKey, EmbeddingService embeddingService, List<EmbeddedItem> embeddedItems, HybridSearch hybridSearch, string question)
+    static async Task AnswerGeneratorMethod(string openAiKey, string modelName, EmbeddingService embeddingService, List<EmbeddedItem> embeddedItems, HybridSearch hybridSearch, string question)
     {
         List<EmbeddedItem> topMatches =
             await hybridSearch.FindTopMatchesAsync(question, embeddedItems, embeddingService);
 
-        var answerGenerator = new AnswerGenerator(openAiKey);
+        var answerGenerator = new AnswerGenerator(openAiKey, modelName);
 
         if (topMatches.Count == 0)
         {

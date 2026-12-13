@@ -5,6 +5,7 @@ using MemorabiliaRAG.Core.Models;
 using MemorabiliaRAG.Core.Retrieval;
 using System.Diagnostics;
 using MemorabiliaRAG.Core;
+using MemorabiliaRAG.Core.Structured;
 
 namespace MemorabiliaRAG.Api.Controllers;
 
@@ -92,12 +93,37 @@ public class MemorabiliaController : ControllerBase
     [HttpPost("askv2")]
     public async Task<IActionResult> AskV2([FromBody] AskRequest request)
     {
+        long totalMs = 0;
+        Stopwatch sw = Stopwatch.StartNew();
+
         if (string.IsNullOrWhiteSpace(request.Question))
         {
             return BadRequest("Question cannot be empty.");
         }
 
-        var sw = Stopwatch.StartNew();
+        StructuredQuery? structured = StructuredQueryParser.Parse(request.Question);
+        totalMs = sw.ElapsedMilliseconds;
+        if (structured is not null)
+        {
+            if (structured.UnsupportedReason is not null)
+                return Ok(new AskV2Response(
+                    structured.UnsupportedReason, 
+                    [], 
+                    [], 
+                    totalMs, 
+                    "structured"));
+
+            StructuredAnswer result = StructuredQueryExecutor.Execute(
+                structured, _embeddedItems.Select(e => e.Item));
+
+            totalMs = sw.ElapsedMilliseconds;
+
+            return Ok(new AskV2Response(
+                result.Text,
+                result.Items.Select(i => i.ItemDescription).ToList(),
+                [], totalMs, "structured"));
+        }
+
         List<EmbeddedItem> candidatesFromHybridSearch = await _hybridSearch.FindTopMatchesAsync(
             request.Question, 
             _embeddedItems, 
@@ -116,12 +142,21 @@ public class MemorabiliaController : ControllerBase
 
         if (topMatchesFromReranker.Count == 0)
         {
-            return Ok("No relevant items found in your collection for that question.");
+            totalMs = retrieveMs + rerankMs;
+
+            return Ok(new AskV2Response(
+                "No relevant items found in your collection for that question.",
+                [],
+                [],
+                totalMs,
+                "RAG"));
         }
 
         string answer = await _answerGenerator
             .GenerateAnswerAsync(request.Question, topMatchesFromReranker);
         long generateMs = sw.ElapsedMilliseconds;
+
+        totalMs = retrieveMs + rerankMs + generateMs;
 
         List<string> candidatesList = candidatesFromHybridSearch
             .Select(m => m.Item.ItemDescription)
@@ -131,11 +166,14 @@ public class MemorabiliaController : ControllerBase
             .ToList();
         
         Console.WriteLine($"retrieve {retrieveMs} ms | rerank {rerankMs} ms | generate {generateMs} ms");
+        Console.WriteLine($"totalMs {totalMs} ms");
 
         return Ok(new AskV2Response(
             answer,
             topMatchesList,
-            candidatesList));
+            candidatesList,
+            totalMs,
+            "RAG"));
     }
 
 }
@@ -143,4 +181,4 @@ public class MemorabiliaController : ControllerBase
 // ---- Request/response records ----
 public record AskRequest(string Question);
 public record AskResponse(string Answer, List<string> RetrievedCandidates);
-public record AskV2Response(string Answer, List<string> TopMatchesFromReranker, List<string> RetrievedCandidates);
+public record AskV2Response(string Answer, List<string> TopMatchesFromReranker, List<string> RetrievedCandidates, long totalMs, string route);

@@ -7,9 +7,9 @@ public class AnswerGenerator
 {
     private readonly ChatClient _client;
 
-    public AnswerGenerator(string apiKey)
+    public AnswerGenerator(string apiKey, string model)
     {
-        _client = new ChatClient(Constants.Model, apiKey);
+        _client = new ChatClient(model, apiKey);
     }
 
     public async Task<string> GenerateAnswerAsync(string question, List<EmbeddedItem> retrievedItems)

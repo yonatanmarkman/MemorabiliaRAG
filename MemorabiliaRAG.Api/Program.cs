@@ -14,13 +14,16 @@ public class Program
 
         // ---- Configuration ----
         builder.Configuration.AddJsonFile("appsettings.json", optional: false);
+
         string openAiKey = builder.Configuration["OpenAI:ApiKey"]
             ?? throw new InvalidOperationException("OpenAI API key not found in configuration.");
+        string modelName = builder.Configuration["Model:Name"]
+            ?? throw new InvalidOperationException("Model name not found in configuration.");
 
         // ---- Register singletons ----
         builder.Services.AddSingleton(new EmbeddingService(openAiKey));
-        builder.Services.AddSingleton(new AnswerGenerator(openAiKey));
-        builder.Services.AddSingleton<IReranker>(new RerankerLLM(openAiKey));
+        builder.Services.AddSingleton(new AnswerGenerator(openAiKey, modelName));
+        builder.Services.AddSingleton<IReranker>(new RerankerLLM(openAiKey, modelName));
         builder.Services.AddSingleton<HybridSearch>();
         builder.Services.AddControllers();
 

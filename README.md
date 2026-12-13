@@ -8,15 +8,17 @@ The project is a hands-on exercise in embeddings, hybrid search, reranking and L
 
 ## How it works
 
-Question → find candidates → rerank → answer
+Question → counting or filtering question? → if not: find candidates → rerank → answer
 
 1. **Load.** The spreadsheet is read directly, with no export step.
 2. **Embed.** Each item's text is turned into a vector (a list of numbers that captures its meaning) using OpenAI's text-embedding-3-small. Items are sent in batches and the results are cached in `embeddings_cache.json`, so this happens once.
 3. **Find candidates.** Hybrid search combines similarity of meaning (70%) with exact keyword matching (30%) and returns up to 20 candidates. A minimum score filters out unrelated questions. Compound questions such as "Accept or UDO" are split and searched separately.
-4. **Rerank.** An LLM (gpt-4o-mini) reviews all candidates in a single call and drops the ones that only look similar, such as a magazine called "Metal Hammer" turning up for a Metallica question. Up to 10 are kept.
-5. **Answer.** gpt-4o-mini writes the answer from those items only. It is told to say it does not know when the collection does not cover the question, and to list the sources it used.
+4. **Rerank.** An LLM (gpt-5.6-luna) reviews all candidates in a single call and drops the ones that only look similar, such as a magazine called "Metal Hammer" turning up for a Metallica question. Up to 10 are kept.
+5. **Answer.** The same model writes the answer from those items only. It is told to say it does not know when the collection does not cover the question, and to list the sources it used.
 
-A question takes about 2.6 seconds, of which about 0.8 seconds is reranking (one measurement, not a benchmark).
+Questions that ask for a count, the oldest or newest item, or the items obtained in a given year skip the steps above. Simple rules recognize them, and plain code filters the items and computes the answer, so there is no model call and the numbers are exact. Every answer repeats how the question was interpreted, so a misreading is visible. Questions with several parts ("or" / "and") are refused with a message, not guessed.
+
+Every other question takes about 3 seconds. Measured over 27 requests to three different questions on one machine, the median was 3.0 s and the slowest 5.0 s. Roughly 8% of the time is candidate search (0.25 s), 33% is reranking (1.0 s) and 55% is writing the answer (1.7 s). Candidate search includes one call to OpenAI to embed the question, which causes the occasional spike. This is a small local measurement, not a benchmark.
 
 The solution has three projects: a core project with all the logic, a console app, and a web API (/health, /items, /items/{id}, /ask). The console app and the API are thin wrappers around the core.
 
@@ -33,17 +35,19 @@ The solution has three projects: a core project with all the logic, a console ap
 - **One shared cache, built by the console app.** A web server should not make slow, paid API calls as a side effect of starting up.
 - **A threshold based on data, not guesswork.** Unrelated text scored about 0.2 to 0.3 and relevant text started around 0.41, so the cutoff is 0.4. That calibration used similarity alone. The 70/30 weighting and the combined cutoff were carried over and have not been tuned separately.
 - **Rules where they are enough, LLM where judgment is needed.** Splitting compound questions is rule-based. Reranking and answering use the LLM.
+- **Code computes, models interpret.** Counts and ordering are calculated by code, so a model cannot invent the numbers.
 - **Swappable reranker.** It sits behind an interface, so a faster local model could replace the LLM. If the model returns malformed output, the pipeline falls back to the unreranked order and shows a warning. Network and authentication errors are not hidden.
-- **Low temperature** (0.1 for answers, 0 for reranking), because this tool reports facts and is not meant to be creative.
+- **Model names are settings, not code.** OpenAI retires models on a schedule (the previous gpt-4o-mini shuts down in January 2027), so switching to a newer model should not need a code change.
 
 ## Known limitations
 
 - **Facts that are not in the data cannot be found.** "Which items were signed by Burton C. Bell?" fails because no item records that. Fixing it needs richer data or an outside lookup.
-- **Counting, sorting and date questions are not supported.** "What is my oldest item?" or "How many items did I obtain in 2022?" cannot work this way. The spreadsheet has 188 rows dated 2022, but the pipeline returns at most 10, so an answer would sound confident and be wrong.
+- **Counting and ordering are limited.** Counts, oldest or newest, and lists by year obtained are exact, but only by year (order within a year is not available), and a band or item type is matched as exact words in the text, with no filtering of lookalikes. Questions with several parts are refused. Questions about signing dates cannot be answered because they are not stored.
 - **No separate fields for band, tour or signature condition.** They live in free text, and condition is rarely recorded (a smudged signature is noted for 1 of 51 Drowning Pool items). A missing note does not mean the problem is absent.
 - **Signing dates are not stored.** The spreadsheet's date column holds true signing dates only for meet-and-greet items. For purchases it holds the year the item was acquired, so the model stores it as the date obtained.
 - **Cited sources are self-reported.** The model lists the sources it says it used, and that list is not independently checked.
 - **The reranker can only remove candidates,** never add ones that retrieval missed.
+- **Results are not fully repeatable.** The current model does not accept a temperature setting, so the same question can be reranked or worded slightly differently between runs.
 
 ## Problems found and fixed
 
@@ -56,6 +60,7 @@ The solution has three projects: a core project with all the logic, a console ap
 - The date column was mislabelled, so the system claimed items were "signed in 2024" when they were only obtained then. The fields were renamed and the cache rebuilt. Lesson: check what a data column really means before building on its name.
 - Renaming a cached field silently emptied it, because old cache files no longer matched. Rebuild the cache after model changes.
 - The console app dropped multi-line input. It now trims input and asks again.
+- Questions such as "Items obtained in 2023 by Drowning Pool" went through similarity search, which returns at most 10 items and could miss some without saying so. Questions with an obtained-year filter now use the exact route and list every match.
 
 ## What this is not
 
@@ -64,7 +69,9 @@ The solution has three projects: a core project with all the logic, a console ap
 
 ## Roadmap
 
-1. **Counting, date and ordering questions.** A route that filters over structured fields instead of using embeddings, either rule-based or planned by an LLM. It likely needs structured fields (band, item type, tour, condition) first.
+Done: a first version of counting, ordering and year-filter questions, using rules and exact computation.
+
+1. **Structured fields for band, item type, tour or event, and signature condition,** so counts and filters no longer depend on matching words in free text.
 2. **A real vector store,** since the in-memory list does not scale.
 3. **Outside lookups** for facts missing from the data, such as band lineups via MusicBrainz.
 4. **An automated check** that answers are supported by the sources they cite.
