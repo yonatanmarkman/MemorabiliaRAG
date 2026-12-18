@@ -1,6 +1,6 @@
 using MemorabiliaRAG.Core;
-using MemorabiliaRAG.Core.Data;
 using MemorabiliaRAG.Core.Embeddings;
+using MemorabiliaRAG.Core.Extraction;
 using MemorabiliaRAG.Core.Generation;
 using MemorabiliaRAG.Core.Models;
 using MemorabiliaRAG.Core.Retrieval;
@@ -54,6 +54,21 @@ public class Program
         Console.WriteLine("Sample item text:");
         Console.WriteLine(embeddedItems[0].Item.ToEmbeddingText());
         Console.WriteLine($"Vector length: {embeddedItems[0].Vector.Length}");
+
+        if (args.Contains("extract-fields"))
+        {
+            List<MemorabiliaItem> items = embeddedItems
+                                    .Select(e => e.Item)
+                                    .ToList();
+
+            var extractor = new FieldExtractor(openAiKey, modelName);
+            Dictionary<string, ItemFields> fields = await FieldStore.BuildAsync(
+                items, extractor, "item_fields_cache.json",
+                new Progress<int>(n => Console.WriteLine($"{n}/{items.Count}")));
+
+            Console.WriteLine(FieldValidation.BuildReport(items, fields));
+            return;
+        }
 
         // Wiring part
         var search = new HybridSearch();
